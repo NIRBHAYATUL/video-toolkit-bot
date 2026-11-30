@@ -1,0 +1,164 @@
+import os, asyncio, re, shutil, subprocess, time, glob, json
+from telethon import TelegramClient, events, Button
+from telethon.tl.types import DocumentAttributeVideo
+
+API_ID = int(os.environ["API_ID"]); API_HASH = os.environ["API_HASH"]; TOKEN = os.environ["BOT_TOKEN"]
+OWNERS = {int(x) for x in os.environ.get("OWNER_IDS", "").split(",") if x.strip()}  # empty = anyone
+WORK = os.environ.get("WORK_DIR", "/tmp/work"); os.makedirs(WORK, exist_ok=True)
+MAX = 2000 * 1024 * 1024  # 2 GB Telegram limit for bots via MTProto
+client = TelegramClient(os.environ.get("SESSION", "/tmp/botsession"), API_ID, API_HASH)
+state = {}  # chat_id -> {"clips": [paths], "last": path}
+
+HELP = ("Nirbhay Video Toolkit (limit 2 GB per file)\n\n"
+ "Send me any video/file -> saved as 'last'.\n"
+ "/dl <youtube-or-any-url> [720] - download video (height default 720)\n"
+ "/cut <start> <end> - cut 'last' video, e.g. /cut 00:01:30 00:05:00\n"
+ "/add - add 'last' video to merge list (or just send videos then /merge)\n"
+ "/list - show merge list, /clear - empty it\n"
+ "/merge - join all videos in the list in order\n"
+ "/gdrive - upload 'last' to Google Drive (if configured)")
+
+def st(cid): return state.setdefault(cid, {"clips": [], "last": None, "auto": True})
+def ok(e): return (not OWNERS) or e.sender_id in OWNERS
+def sh(cmd): return subprocess.run(cmd, capture_output=True, text=True)
+def dur(p):
+    r = sh(["ffprobe","-v","error","-show_entries","format=duration","-of","csv=p=0",p]); 
+    try: return float(r.stdout.strip())
+    except: return 0.0
+def ts(s):
+    if re.fullmatch(r"\d+(\.\d+)?", s): return float(s)
+    p = [float(x) for x in s.split(":")]; t = 0
+    for x in p: t = t*60 + x
+    return t
+def hum(n): return f"{n/1048576:.1f} MB"
+
+async def progress_cb(msg, label):
+    last = [0]
+    async def cb(cur, tot):
+        if time.time() - last[0] > 5:
+            last[0] = time.time()
+            try: await msg.edit(f"{label} {cur*100//max(tot,1)}% ({hum(cur)}/{hum(tot)})")
+            except Exception: pass
+    return cb
+
+async def send_video(e, path, caption):
+    size = os.path.getsize(path)
+    if size > MAX:  # split into parts
+        d = dur(path); n = int(size // (MAX*0.95)) + 1; part = d / n
+        base = path.rsplit(".",1)[0]
+        for i in range(n):
+            out = f"{base}_part{i+1}.mp4"
+            sh(["ffmpeg","-y","-ss",str(part*i),"-i",path,"-t",str(part),"-c","copy",out])
+            await send_video(e, out, f"{caption} (part {i+1}/{n})"); os.remove(out)
+        return
+    m = await e.respond(f"Uploading {hum(size)} ...")
+    cb = await progress_cb(m, "Uploading")
+    d = dur(path)
+    # width/height
+    r = sh(["ffprobe","-v","error","-select_streams","v:0","-show_entries","stream=width,height","-of","csv=p=0",path])
+    try: w,h = [int(x) for x in r.stdout.strip().split(",")[:2]]
+    except: w=h=0
+    attrs = [DocumentAttributeVideo(duration=int(d), w=w, h=h, supports_streaming=True)]
+    await client.send_file(e.chat_id, path, caption=caption, attributes=attrs, supports_streaming=True, progress_callback=cb, force_document=False)
+    await m.delete()
+
+@client.on(events.NewMessage(pattern=r"^/(start|help)"))
+async def _help(e):
+    if ok(e): await e.respond(HELP)
+
+@client.on(events.NewMessage(pattern=r"^/dl\s+(\S+)(?:\s+(\d+))?"))
+async def _dl(e):
+    if not ok(e): return
+    url, h = e.pattern_match.group(1), e.pattern_match.group(2) or "720"
+    s = st(e.chat_id); m = await e.respond("Downloading ...")
+    out = f"{WORK}/{e.id}_%(title).80s.%(ext)s"
+    fmt = f"bv*[height<={h}]+ba/b[height<={h}]/b"
+    cmd = ["yt-dlp","-f",fmt,"--merge-output-format","mp4","--no-playlist","-o",out,"--print","after_move:filepath",url]
+    loop = asyncio.get_event_loop()
+    r = await loop.run_in_executor(None, lambda: sh(cmd))
+    path = (r.stdout.strip().splitlines() or [""])[-1]
+    if r.returncode != 0 or not os.path.exists(path):
+        await m.edit("Download failed: " + (r.stderr.strip().splitlines() or ["?"])[-1][:300]); return
+    s["last"] = path
+    await m.edit(f"Downloaded {hum(os.path.getsize(path))}, {dur(path)/60:.1f} min. Sending ...")
+    await send_video(e, path, os.path.basename(path))
+
+@client.on(events.NewMessage(func=lambda e: e.video or (e.document and (e.document.mime_type or "").startswith("video"))))
+async def _incoming(e):
+    if not ok(e): return
+    s = st(e.chat_id); m = await e.respond("Receiving ...")
+    cb = await progress_cb(m, "Receiving")
+    p = await e.download_media(file=f"{WORK}/{e.id}_in.mp4", progress_callback=cb)
+    s["last"] = p
+    if s["auto"]: s["clips"].append(p)
+    await m.edit(f"Got {hum(os.path.getsize(p))}, {dur(p)/60:.2f} min. Added to merge list as #{len(s['clips'])}. Use /cut, /merge, /clear.")
+
+@client.on(events.NewMessage(pattern=r"^/cut\s+(\S+)\s+(\S+)"))
+async def _cut(e):
+    if not ok(e): return
+    s = st(e.chat_id)
+    if not s["last"]: await e.respond("Send a video first."); return
+    a, b = ts(e.pattern_match.group(1)), ts(e.pattern_match.group(2))
+    out = f"{WORK}/{e.id}_cut.mp4"; m = await e.respond("Cutting (frame-exact) ...")
+    cmd = ["ffmpeg","-y","-i",s["last"],"-ss",str(a),"-to",str(b),"-c:v","libx264","-preset","veryfast","-crf","20","-c:a","aac","-b:a","160k","-movflags","+faststart",out]
+    r = await asyncio.get_event_loop().run_in_executor(None, lambda: sh(cmd))
+    if r.returncode: await m.edit("Cut failed: "+r.stderr[-300:]); return
+    s["last"] = out; await m.delete(); await send_video(e, out, f"cut {e.pattern_match.group(1)} - {e.pattern_match.group(2)}")
+
+@client.on(events.NewMessage(pattern=r"^/add"))
+async def _add(e):
+    s = st(e.chat_id)
+    if ok(e) and s["last"]: s["clips"].append(s["last"]); await e.respond(f"Added. List has {len(s['clips'])}.")
+@client.on(events.NewMessage(pattern=r"^/list"))
+async def _list(e):
+    if ok(e): await e.respond("\n".join(f"{i+1}. {os.path.basename(p)} ({dur(p)/60:.1f} min)" for i,p in enumerate(st(e.chat_id)["clips"])) or "Empty.")
+@client.on(events.NewMessage(pattern=r"^/clear"))
+async def _clear(e):
+    if ok(e): st(e.chat_id)["clips"] = []; await e.respond("Cleared.")
+
+@client.on(events.NewMessage(pattern=r"^/merge"))
+async def _merge(e):
+    if not ok(e): return
+    s = st(e.chat_id); clips = s["clips"]
+    if len(clips) < 2: await e.respond("Need 2+ videos in list."); return
+    m = await e.respond(f"Merging {len(clips)} clips ...")
+    out = f"{WORK}/{e.id}_merged.mp4"; lst = f"{WORK}/{e.id}_list.txt"
+    open(lst,"w").write("".join(f"file '{p}'\n" for p in clips))
+    loop = asyncio.get_event_loop()
+    r = await loop.run_in_executor(None, lambda: sh(["ffmpeg","-y","-f","concat","-safe","0","-i",lst,"-c","copy","-movflags","+faststart",out]))
+    expected = sum(dur(p) for p in clips)
+    if r.returncode or abs(dur(out)-expected) > 2:  # fall back to re-encode (different codecs / bad copy join)
+        await m.edit("Stream-copy join not clean, re-encoding (slower) ...")
+        ins = sum([["-i",p] for p in clips], [])
+        fc = "".join(f"[{i}:v:0][{i}:a:0]" for i in range(len(clips))) + f"concat=n={len(clips)}:v=1:a=1[v][a]"
+        r = await loop.run_in_executor(None, lambda: sh(["ffmpeg","-y",*ins,"-filter_complex",fc,"-map","[v]","-map","[a]","-c:v","libx264","-preset","veryfast","-crf","21","-c:a","aac","-b:a","160k","-movflags","+faststart",out]))
+        if r.returncode: await m.edit("Merge failed: "+r.stderr[-300:]); return
+    s["last"] = out
+    await m.edit(f"Merged: {dur(out)/60:.2f} min (expected {expected/60:.2f}), {hum(os.path.getsize(out))}")
+    await send_video(e, out, "merged")
+
+@client.on(events.NewMessage(pattern=r"^/gdrive"))
+async def _gd(e):
+    if not ok(e): return
+    s = st(e.chat_id)
+    if not s["last"]: await e.respond("Nothing to upload."); return
+    if not os.environ.get("GDRIVE_TOKEN_JSON"): await e.respond("Google Drive not configured yet."); return
+    from gdrive import upload
+    m = await e.respond("Uploading to Drive ...")
+    link = await asyncio.get_event_loop().run_in_executor(None, lambda: upload(s["last"]))
+    await m.edit("Drive link (anyone with link): " + link)
+
+async def health():
+    from aiohttp import web
+    async def h(_): return web.Response(text="ok")
+    app = web.Application(); app.router.add_get("/", h)
+    r = web.AppRunner(app); await r.setup()
+    await web.TCPSite(r, "0.0.0.0", int(os.environ.get("PORT", "7860"))).start()
+
+async def main():
+    await health()
+    await client.start(bot_token=TOKEN)
+    me = await client.get_me(); print("running as @"+me.username, flush=True)
+    await client.run_until_disconnected()
+if __name__ == "__main__":
+    asyncio.run(main())
