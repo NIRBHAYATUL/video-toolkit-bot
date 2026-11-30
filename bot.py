@@ -209,7 +209,12 @@ async def health():
 
 async def main():
     await health()
-    await client.start(bot_token=TOKEN)
+    from telethon.errors import FloodWaitError
+    while True:
+        try:
+            await client.start(bot_token=TOKEN); break
+        except FloodWaitError as fw:
+            print("flood wait", fw.seconds, flush=True); await asyncio.sleep(fw.seconds + 5)
     me = await client.get_me(); print("running as @"+me.username, flush=True)
     await client.run_until_disconnected()
 if __name__ == "__main__":
