@@ -182,7 +182,18 @@ async def _merge(e):
     if r.returncode or abs(dur(out)-expected) > 2:  # fall back to re-encode (different codecs / bad copy join)
         await m.edit("Stream-copy join not clean, re-encoding (slower) ...")
         ins = sum([["-i",p] for p in clips], [])
-        fc = "".join(f"[{i}:v:0][{i}:a:0]" for i in range(len(clips))) + f"concat=n={len(clips)}:v=1:a=1[v][a]"
+        def has_audio(p):
+            q = sh(["ffprobe","-v","error","-select_streams","a:0","-show_entries","stream=codec_type","-of","csv=p=0",p]); return "audio" in q.stdout
+        def vsize(p):
+            q = sh(["ffprobe","-v","error","-select_streams","v:0","-show_entries","stream=width,height","-of","csv=p=0",p])
+            try: a,b = [int(x) for x in q.stdout.strip().split(",")[:2]]; return a - a%2, b - b%2
+            except Exception: return 1280, 720
+        W,H = vsize(clips[0]); parts = []
+        for i,p in enumerate(clips):
+            parts.append(f"[{i}:v:0]scale={W}:{H}:force_original_aspect_ratio=decrease,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p[v{i}]")
+            if has_audio(p): parts.append(f"[{i}:a:0]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo[a{i}]")
+            else: parts.append(f"anullsrc=r=44100:cl=stereo,atrim=duration={dur(p):.3f}[a{i}]")
+        fc = ";".join(parts) + ";" + "".join(f"[v{i}][a{i}]" for i in range(len(clips))) + f"concat=n={len(clips)}:v=1:a=1[v][a]"
         r = await loop.run_in_executor(None, lambda: sh(["ffmpeg","-y",*ins,"-filter_complex",fc,"-map","[v]","-map","[a]","-c:v","libx264","-preset","veryfast","-crf","21","-c:a","aac","-b:a","160k","-movflags","+faststart",out]))
         if r.returncode: await m.edit("Merge failed: "+r.stderr[-300:]); return
     s["last"] = out
