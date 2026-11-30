@@ -74,6 +74,12 @@ async def send_video(e, path, caption):
     await client.send_file(e.chat_id, path, caption=caption, attributes=attrs, supports_streaming=True, progress_callback=cb, force_document=False)
     await m.delete()
 
+@client.on(events.NewMessage(pattern=r"^/diag"))
+async def _diag(e):
+    if not ok(e): return
+    r = await asyncio.get_event_loop().run_in_executor(None, lambda: sh(["bash","-c","for u in https://test-videos.co.uk/vids/bigbuckbunny/mp4/h264/1080/Big_Buck_Bunny_1080_10s_30MB.mp4 https://archive.org/download/BigBuckBunny_124/Content/big_buck_bunny_720p_surround.mp4; do curl -sL -o /dev/null -m 25 -w '%{http_code} %{size_download}B %{speed_download}B/s %{time_total}s\n' $u; done; which ffprobe ffmpeg yt-dlp; df -h /home/runner | tail -1"]))
+    await e.respond("diag:\n" + (r.stdout + r.stderr)[-900:])
+
 @client.on(events.NewMessage(pattern=r"^/(start|help)"))
 async def _help(e):
     if ok(e): await e.respond(HELP)
