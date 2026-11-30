@@ -66,6 +66,30 @@ async def send_video(e, path, caption):
 async def _help(e):
     if ok(e): await e.respond(HELP)
 
+async def direct_download(url, msg, mid):
+    """Stream plain video-file URLs directly with progress. Returns None if not a direct file."""
+    import aiohttp
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None, sock_connect=30, sock_read=60)) as ses:
+            async with ses.get(url, allow_redirects=True) as resp:
+                ct = resp.headers.get("Content-Type", "")
+                ext_ok = url.split("?")[0].lower().endswith((".mp4", ".mkv", ".mov", ".webm", ".ts"))
+                if resp.status != 200 or not (ct.startswith("video/") or ext_ok):
+                    return None
+                name = re.sub(r"[^\w.\-]+", "_", url.split("?")[0].rsplit("/", 1)[-1]) or "video.mp4"
+                if "." not in name: name += ".mp4"
+                path = f"{WORK}/{mid}_{name}"; tot = int(resp.headers.get("Content-Length", 0)); got = 0; last = 0
+                with open(path, "wb") as f:
+                    async for chunk in resp.content.iter_chunked(1 << 20):
+                        f.write(chunk); got += len(chunk)
+                        if time.time() - last > 5:
+                            last = time.time()
+                            try: await msg.edit(f"Downloading {hum(got)}" + (f" / {hum(tot)}" if tot else ""))
+                            except Exception: pass
+                return path
+    except Exception as ex:
+        print("direct dl failed:", ex, flush=True); return None
+
 @client.on(events.NewMessage(pattern=r"^/dl\s+(\S+)(?:\s+(\d+))?"))
 async def _dl(e):
     if not ok(e): return
@@ -74,9 +98,14 @@ async def _dl(e):
     out = f"{WORK}/{e.id}_%(title).80s.%(ext)s"
     fmt = f"bv*[height<={h}]+ba/b[height<={h}]/b"
     cmd = ["yt-dlp","-f",fmt,"--merge-output-format","mp4","--no-playlist","-o",out,"--print","after_move:filepath",url]
-    loop = asyncio.get_event_loop()
-    r = await loop.run_in_executor(None, lambda: sh(cmd))
-    path = (r.stdout.strip().splitlines() or [""])[-1]
+    path = await direct_download(url, m, e.id)
+    if path is None:
+        loop = asyncio.get_event_loop()
+        r = await loop.run_in_executor(None, lambda: sh(cmd + ["--socket-timeout","30"]))
+        path = (r.stdout.strip().splitlines() or [""])[-1]
+    else:
+        class R: returncode = 0; stderr = ""
+        r = R()
     if r.returncode != 0 or not os.path.exists(path):
         await m.edit("Download failed: " + (r.stderr.strip().splitlines() or ["?"])[-1][:300]); return
     s["last"] = path
