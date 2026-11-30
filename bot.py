@@ -80,6 +80,7 @@ async def _dl(e):
     if r.returncode != 0 or not os.path.exists(path):
         await m.edit("Download failed: " + (r.stderr.strip().splitlines() or ["?"])[-1][:300]); return
     s["last"] = path
+    if s["auto"]: s["clips"].append(path)
     await m.edit(f"Downloaded {hum(os.path.getsize(path))}, {dur(path)/60:.1f} min. Sending ...")
     await send_video(e, path, os.path.basename(path))
 
