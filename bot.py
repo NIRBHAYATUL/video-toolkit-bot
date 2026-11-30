@@ -44,13 +44,18 @@ def ts(s):
     return t
 def hum(n): return f"{n/1048576:.1f} MB"
 
+def bg_edit(msg, text):
+    async def go():
+        try: await asyncio.wait_for(msg.edit(text), 15)
+        except Exception as ex: print("edit fail", repr(ex), flush=True)
+    asyncio.ensure_future(go())
+
 async def progress_cb(msg, label):
     last = [0]
     async def cb(cur, tot):
         if time.time() - last[0] > 5:
             last[0] = time.time()
-            try: await msg.edit(f"{label} {cur*100//max(tot,1)}% ({hum(cur)}/{hum(tot)})")
-            except Exception: pass
+            bg_edit(msg, f"{label} {cur*100//max(tot,1)}% ({hum(cur)}/{hum(tot)})")
     return cb
 
 async def send_video(e, path, caption):
@@ -102,8 +107,7 @@ async def direct_download(url, msg, mid):
                         f.write(chunk); got += len(chunk)
                         if time.time() - last > 5:
                             last = time.time()
-                            try: await msg.edit(f"Downloading {hum(got)}" + (f" / {hum(tot)}" if tot else ""))
-                            except Exception: pass
+                            bg_edit(msg, f"Downloading {hum(got)}" + (f" / {hum(tot)}" if tot else ""))
                 return path
     except Exception as ex:
         print("direct dl failed:", ex, flush=True); return None
