@@ -28,7 +28,7 @@ HELP = ("Nirbhay Video Toolkit (limit 2 GB per file)\n\n"
  "/add - add 'last' video to merge list (or just send videos then /merge)\n"
  "/list - show merge list, /clear - empty it\n"
  "/merge - join all videos in the list in order\n"
- "/gdrive - upload 'last' to Google Drive (if configured)")
+ "/yt [title] - upload 'last' video to YouTube (unlisted)")
 
 def st(cid): return state.setdefault(cid, {"clips": [], "last": None, "auto": True})
 def ok(e): return (not OWNERS) or e.sender_id in OWNERS
@@ -210,6 +210,33 @@ async def _gd(e):
     m = await e.respond("Uploading to Drive ...")
     link = await asyncio.get_event_loop().run_in_executor(None, lambda: upload(s["last"]))
     await m.edit("Drive link (anyone with link): " + link)
+
+@client.on(events.NewMessage(pattern=r"^/yt"))
+async def _yt(e):
+    if not ok(e): return
+    s = st(e.chat_id)
+    if not s["last"]: await e.respond("Nothing to upload. /merge ya /dl pehle."); return
+    if not os.environ.get("YOUTUBE_REFRESH_TOKEN"): await e.respond("YouTube not configured."); return
+    title = e.raw_text[3:].strip() or "Upload " + time.strftime("%Y-%m-%d %H:%M")
+    m = await e.respond("Uploading to YouTube (unlisted) ...")
+    def up():
+        from google.oauth2.credentials import Credentials
+        from googleapiclient.discovery import build
+        from googleapiclient.http import MediaFileUpload
+        cr = Credentials(None, refresh_token=os.environ["YOUTUBE_REFRESH_TOKEN"], token_uri="https://oauth2.googleapis.com/token", client_id=os.environ["YOUTUBE_CLIENT_ID"], client_secret=os.environ["YOUTUBE_CLIENT_SECRET"])
+        yt = build("youtube", "v3", credentials=cr, cache_discovery=False)
+        body = {"snippet": {"title": title[:100], "description": "", "categoryId": "27"}, "status": {"privacyStatus": "unlisted", "selfDeclaredMadeForKids": False}}
+        req = yt.videos().insert(part="snippet,status", body=body, media_body=MediaFileUpload(s["last"], chunksize=64*1024*1024, resumable=True))
+        resp = None
+        while resp is None: _, resp = req.next_chunk()
+        vid = resp["id"]
+        st_ = yt.videos().list(part="status", id=vid).execute()["items"][0]["status"]
+        return vid, st_.get("privacyStatus"), st_.get("uploadStatus"), st_.get("rejectionReason") or st_.get("failureReason")
+    try:
+        vid, priv, upl, why = await asyncio.get_event_loop().run_in_executor(None, up)
+        await m.edit(f"YouTube: https://youtu.be/{vid}\nprivacy: {priv}, upload: {upl} {why or ''}")
+    except Exception as ex:
+        await m.edit("YouTube upload failed: " + str(ex)[:400])
 
 async def health():
     from aiohttp import web
