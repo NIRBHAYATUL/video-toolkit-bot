@@ -7,6 +7,18 @@ OWNERS = {int(x) for x in os.environ.get("OWNER_IDS", "").split(",") if x.strip(
 WORK = os.environ.get("WORK_DIR", "/tmp/work"); os.makedirs(WORK, exist_ok=True)
 MAX = 2000 * 1024 * 1024  # 2 GB Telegram limit for bots via MTProto
 client = TelegramClient(os.environ.get("SESSION", "/tmp/botsession"), API_ID, API_HASH)
+_orig_on = client.on
+def _on(ev):
+    def deco(fn):
+        async def w(e):
+            try: await fn(e)
+            except Exception as ex:
+                import traceback; traceback.print_exc()
+                try: await e.respond("Error: " + repr(ex)[:400])
+                except Exception: pass
+        return _orig_on(ev)(w)
+    return deco
+client.on = _on
 state = {}  # chat_id -> {"clips": [paths], "last": path}
 
 HELP = ("Nirbhay Video Toolkit (limit 2 GB per file)\n\n"
