@@ -27,6 +27,11 @@ jobs:
           which ffprobe || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
           which aria2c || (sudo apt-get update -qq && sudo apt-get install -y -qq aria2)
           ffprobe -version | head -1
+      - name: write YouTube cookies (optional; fixes datacenter-IP bot block)
+        env:
+          YT_COOKIES: ${{ secrets.YT_COOKIES }}
+        run: |
+          if [ -n "$YT_COOKIES" ]; then printf "%s" "$YT_COOKIES" > /tmp/yt_cookies.txt; echo "cookies written"; else echo "no YT_COOKIES secret, skipping"; fi
       - name: run bot
         env:
           API_ID: ${{ secrets.API_ID }}
