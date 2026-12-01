@@ -227,6 +227,17 @@ async def _ytt(e):
     await m.delete()
     await drive_upload(e, subs[0])
 
+@client.on(events.NewMessage(pattern=r"^/ytdbg\s+(\S+)"))
+async def _ytdbg(e):
+    """Debug: yt-dlp -v -F with the bot's cookie/runtime args; sends full log as a file."""
+    if not ok(e): return
+    url = e.pattern_match.group(1)
+    cmd = ["yt-dlp","-v","-F","--no-playlist","--socket-timeout","30"] + cookie_args() + [url]
+    r = await asyncio.get_event_loop().run_in_executor(None, lambda: sh(cmd))
+    p = f"{WORK}/{e.id}_ytdbg.txt"
+    open(p,"w").write("CMD: "+" ".join(cmd)+"\n\nSTDOUT:\n"+r.stdout+"\n\nSTDERR:\n"+r.stderr)
+    await client.send_file(e.chat_id, p, caption="ytdbg", force_document=True)
+
 YT_COOKIES = "/tmp/yt_cookies.txt"
 
 def cookie_args():
