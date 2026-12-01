@@ -232,8 +232,8 @@ YT_COOKIES = "/tmp/yt_cookies.txt"
 def cookie_args():
     """YouTube blocks datacenter IPs; owner-supplied cookies (repo secret YT_COOKIES) fix it."""
     if os.path.exists(YT_COOKIES) and os.path.getsize(YT_COOKIES) > 0:
-        return ["--cookies", YT_COOKIES]
-    return []
+        return ["--cookies", YT_COOKIES, "--js-runtimes", "node"]
+    return ["--js-runtimes", "node"]
 
 def ytdlp_cmd(url, fmt, out):
     """yt-dlp with aria2c multi-connection segments when aria2c is installed (much faster on throttled links)."""
