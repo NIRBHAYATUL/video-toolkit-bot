@@ -24,6 +24,8 @@ state = {}  # chat_id -> {"clips": [paths], "last": path}
 HELP = ("Nirbhay Video Toolkit (limit 2 GB per file)\n\n"
  "Send me any video/file -> saved as 'last'.\n"
  "/dl <youtube-or-any-url> [720] - download video (height default 720)\n"
+ "/ytv <youtube-url> - download video at MAX quality, never below 720p\n"
+ "/ytt <youtube-url> [lang] - download transcript/subtitles (default en)\n"
  "/cut <start> <end> - cut 'last' video, e.g. /cut 00:01:30 00:05:00\n"
  "/add - add 'last' video to merge list (or just send videos then /merge)\n"
  "/list - show merge list, /clear - empty it\n"
@@ -158,6 +160,73 @@ async def _incoming(e):
     s["last"] = p
     if s["auto"]: s["clips"].append(p)
     await m.edit(f"Got {hum(os.path.getsize(p))}, {dur(p)/60:.2f} min. Added to merge list as #{len(s['clips'])}. Use /cut, /merge, /clear.")
+
+def drive_creds():
+    js_ = os.environ.get("DRIVE_SA_JSON"); fid = os.environ.get("DRIVE_FOLDER_ID")
+    if not js_ or not fid: return None
+    from google.oauth2 import service_account
+    return service_account.Credentials.from_service_account_info(json.loads(js_), scopes=["https://www.googleapis.com/auth/drive.file"]), fid
+
+async def drive_upload(e, path):
+    """Optional: upload to Drive only when DRIVE_SA_JSON + DRIVE_FOLDER_ID secrets exist.
+    Default delivery is the Telegram chat (send_video / send_file)."""
+    c = drive_creds()
+    if not c: return
+    creds, fid = c
+    try:
+        from googleapiclient.discovery import build
+        from googleapiclient.http import MediaFileUpload
+        drv = build("drive", "v3", credentials=creds, cache_discovery=False)
+        meta = {"name": os.path.basename(path), "parents": [fid]}
+        def up():
+            return drv.files().create(body=meta, media_body=MediaFileUpload(path, chunksize=64*1024*1024, resumable=True), fields="id").execute()
+        f = await asyncio.get_event_loop().run_in_executor(None, up)
+        await e.respond(f"Drive: https://drive.google.com/file/d/{f['id']}/view")
+    except Exception as ex:
+        await e.respond("Drive upload failed: " + repr(ex)[:300])
+
+@client.on(events.NewMessage(pattern=r"^/ytv\s+(\S+)"))
+async def _ytv(e):
+    """YouTube download at maximum available quality, hard floor 720p.
+    Never silently drops below 720p: fails loudly instead."""
+    if not ok(e): return
+    url = e.pattern_match.group(1)
+    s = st(e.chat_id); m = await e.respond("Downloading best quality (>=720p) ...")
+    out = f"{WORK}/{e.id}_%(title).80s.%(ext)s"
+    fmt = "bv*[height>=720]+ba/b[height>=720]"
+    cmd = ["yt-dlp","-f",fmt,"--merge-output-format","mp4","--no-playlist",
+           "--socket-timeout","30","-o",out,"--print","after_move:filepath",url]
+    r = await asyncio.get_event_loop().run_in_executor(None, lambda: sh(cmd))
+    path = (r.stdout.strip().splitlines() or [""])[-1]
+    if r.returncode != 0 or not path or not os.path.exists(path) or os.path.getsize(path) == 0:
+        err = (r.stderr.strip().splitlines() or ["?"])[-1][:260]
+        await m.edit("YouTube download failed at >=720p (not lowering quality): " + err)
+        return
+    s["last"] = path
+    if s["auto"]: s["clips"].append(path)
+    await m.edit(f"Downloaded {hum(os.path.getsize(path))}, {dur(path)/60:.1f} min. Added to merge list as #{len(s['clips'])}. Sending ...")
+    await send_video(e, path, os.path.basename(path))
+    await drive_upload(e, path)
+
+@client.on(events.NewMessage(pattern=r"^/ytt\s+(\S+)(?:\s+([\w-]+))?"))
+async def _ytt(e):
+    """Transcript/subtitles via yt-dlp (real subs first, auto-subs as fallback)."""
+    if not ok(e): return
+    url = e.pattern_match.group(1); lang = e.pattern_match.group(2) or "en"
+    m = await e.respond("Fetching transcript ...")
+    out = f"{WORK}/{e.id}_%(title).80s.%(ext)s"
+    cmd = ["yt-dlp","--skip-download","--write-subs","--write-auto-subs",
+           "--sub-langs",f"{lang}.*,{lang}","--convert-subs","srt",
+           "--no-playlist","--socket-timeout","30","-o",out,url]
+    r = await asyncio.get_event_loop().run_in_executor(None, lambda: sh(cmd))
+    subs = sorted(glob.glob(f"{WORK}/{e.id}_*.srt"))
+    if not subs:
+        err = (r.stderr.strip().splitlines() or ["no subtitles found"])[-1][:260]
+        await m.edit("Transcript failed: " + err); return
+    for p in subs:
+        await client.send_file(e.chat_id, p, caption=os.path.basename(p), force_document=True)
+    await m.delete()
+    await drive_upload(e, subs[0])
 
 @client.on(events.NewMessage(pattern=r"^/cut\s+(\S+)\s+(\S+)"))
 async def _cut(e):
