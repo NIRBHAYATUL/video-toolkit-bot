@@ -121,7 +121,7 @@ async def _dl(e):
     s = st(e.chat_id); m = await e.respond("Downloading ...")
     out = f"{WORK}/{e.id}_%(title).80s.%(ext)s"
     fmt = f"bv*[height<={h}]+ba/b[height<={h}]/b"
-    cmd = ["yt-dlp","-f",fmt,"--merge-output-format","mp4","--no-playlist","-o",out,"--print","after_move:filepath",url]
+    cmd = ytdlp_cmd(url, fmt, out)
     path = await direct_download(url, m, e.id)
     if path is None:
         loop = asyncio.get_event_loop()
@@ -194,8 +194,7 @@ async def _ytv(e):
     s = st(e.chat_id); m = await e.respond("Downloading best quality (>=720p) ...")
     out = f"{WORK}/{e.id}_%(title).80s.%(ext)s"
     fmt = "bv*[height>=720]+ba/b[height>=720]"
-    cmd = ["yt-dlp","-f",fmt,"--merge-output-format","mp4","--no-playlist",
-           "--socket-timeout","30","-o",out,"--print","after_move:filepath",url]
+    cmd = ytdlp_cmd(url, fmt, out)
     r = await asyncio.get_event_loop().run_in_executor(None, lambda: sh(cmd))
     path = (r.stdout.strip().splitlines() or [""])[-1]
     if r.returncode != 0 or not path or not os.path.exists(path) or os.path.getsize(path) == 0:
@@ -228,18 +227,39 @@ async def _ytt(e):
     await m.delete()
     await drive_upload(e, subs[0])
 
-@client.on(events.NewMessage(pattern=r"^/cut\s+(\S+)\s+(\S+)"))
+def ytdlp_cmd(url, fmt, out):
+    """yt-dlp with aria2c multi-connection segments when aria2c is installed (much faster on throttled links)."""
+    cmd = ["yt-dlp","-f",fmt,"--merge-output-format","mp4","--no-playlist",
+           "--socket-timeout","30","-o",out,"--print","after_move:filepath"]
+    if shutil.which("aria2c"):
+        cmd += ["--downloader","aria2c","--downloader-args","aria2c:-x 16 -s 16 -k 1M --file-allocation=none --summary-interval=0"]
+    return cmd + [url]
+
+@client.on(events.NewMessage(pattern=r"^/cut(?:\s+\S+){2,}$"))
 async def _cut(e):
+    """Multi-range single-pass cut: /cut a b [c d ...] cuts (a-b)+(c-d)+... from 'last'
+    in ONE ffmpeg pass - each range is its own fast-seeked input, one encode total."""
     if not ok(e): return
     s = st(e.chat_id)
     if not s["last"]: await e.respond("Send a video first."); return
-    a, b = ts(e.pattern_match.group(1)), ts(e.pattern_match.group(2))
-    out = f"{WORK}/{e.id}_cut.mp4"; m = await e.respond("Cutting (frame-exact) ...")
-    # -ss before -i: seek by keyframe index instead of decoding from 0 (cuts deep timestamps from ~40min to ~1min; still frame-accurate since we re-encode)
-    cmd = ["ffmpeg","-y","-ss",str(a),"-i",s["last"],"-t",str(b-a),"-c:v","libx264","-preset","veryfast","-crf","20","-c:a","aac","-b:a","160k","-movflags","+faststart",out]
+    args = e.text.split()[1:]
+    if len(args) % 2: await e.respond("Need start/end pairs: /cut 0:10 0:20 [1:00 1:30 ...]"); return
+    ranges = [(ts(args[i]), ts(args[i+1])) for i in range(0, len(args), 2)]
+    out = f"{WORK}/{e.id}_cut.mp4"; m = await e.respond(f"Cutting {len(ranges)} range(s), single pass ...")
+    if len(ranges) == 1:
+        a, b = ranges[0]
+        cmd = ["ffmpeg","-y","-ss",str(a),"-i",s["last"],"-t",str(b-a),"-c:v","libx264","-preset","veryfast","-crf","20","-c:a","aac","-b:a","160k","-movflags","+faststart",out]
+    else:
+        ins = []; fc_v = []; fc_a = []
+        for i, (a, b) in enumerate(ranges):
+            ins += ["-ss",str(a),"-t",str(b-a),"-i",s["last"]]
+            fc_v.append(f"[{i}:v:0]scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1[v{i}]")
+            fc_a.append(f"[{i}:a:0]aformat=sample_fmts=fltp:channel_layouts=stereo[a{i}]")
+        fc = ";".join(fc_v + fc_a) + ";" + "".join(f"[v{i}][a{i}]" for i in range(len(ranges))) + f"concat=n={len(ranges)}:v=1:a=1[v][a]"
+        cmd = ["ffmpeg","-y",*ins,"-filter_complex",fc,"-map","[v]","-map","[a]","-c:v","libx264","-preset","veryfast","-crf","20","-c:a","aac","-b:a","160k","-movflags","+faststart",out]
     r = await asyncio.get_event_loop().run_in_executor(None, lambda: sh(cmd))
     if r.returncode: await m.edit("Cut failed: "+r.stderr[-300:]); return
-    s["last"] = out; await m.delete(); await send_video(e, out, f"cut {e.pattern_match.group(1)} - {e.pattern_match.group(2)}")
+    s["last"] = out; await m.delete(); await send_video(e, out, "cut " + " ".join(args))
 
 @client.on(events.NewMessage(pattern=r"^/add"))
 async def _add(e):
