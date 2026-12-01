@@ -216,7 +216,7 @@ async def _ytt(e):
     out = f"{WORK}/{e.id}_%(title).80s.%(ext)s"
     cmd = ["yt-dlp","--skip-download","--write-subs","--write-auto-subs",
            "--sub-langs",f"{lang}.*,{lang}","--convert-subs","srt",
-           "--no-playlist","--socket-timeout","30","-o",out,url]
+           "--no-playlist","--socket-timeout","30"] + cookie_args() + ["-o",out,url]
     r = await asyncio.get_event_loop().run_in_executor(None, lambda: sh(cmd))
     subs = sorted(glob.glob(f"{WORK}/{e.id}_*.srt"))
     if not subs:
@@ -227,10 +227,18 @@ async def _ytt(e):
     await m.delete()
     await drive_upload(e, subs[0])
 
+YT_COOKIES = "/tmp/yt_cookies.txt"
+
+def cookie_args():
+    """YouTube blocks datacenter IPs; owner-supplied cookies (repo secret YT_COOKIES) fix it."""
+    if os.path.exists(YT_COOKIES) and os.path.getsize(YT_COOKIES) > 0:
+        return ["--cookies", YT_COOKIES]
+    return []
+
 def ytdlp_cmd(url, fmt, out):
     """yt-dlp with aria2c multi-connection segments when aria2c is installed (much faster on throttled links)."""
     cmd = ["yt-dlp","-f",fmt,"--merge-output-format","mp4","--no-playlist",
-           "--socket-timeout","30","-o",out,"--print","after_move:filepath"]
+           "--socket-timeout","30"] + cookie_args() + ["-o",out,"--print","after_move:filepath"]
     if shutil.which("aria2c"):
         cmd += ["--downloader","aria2c","--downloader-args","aria2c:-x 16 -s 16 -k 1M --file-allocation=none --summary-interval=0"]
     return cmd + [url]
