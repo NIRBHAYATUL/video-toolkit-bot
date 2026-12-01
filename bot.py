@@ -140,7 +140,21 @@ async def _incoming(e):
     if not ok(e): return
     s = st(e.chat_id); m = await e.respond("Receiving ...")
     cb = await progress_cb(m, "Receiving")
-    p = await e.download_media(file=f"{WORK}/{e.id}_in.mp4", progress_callback=cb)
+    # Re-fetch the message first: forwards of older messages can carry a stale
+    # file reference, which makes download_media silently produce a 0-byte file.
+    p = None
+    for attempt in (1, 2):
+        try:
+            fresh = await client.get_messages(e.chat_id, ids=e.id)
+            p = await (fresh or e).download_media(file=f"{WORK}/{e.id}_in.mp4", progress_callback=cb)
+        except Exception as ex:
+            print("download attempt", attempt, "failed:", repr(ex), flush=True); p = None
+        if p and os.path.exists(p) and os.path.getsize(p) > 0:
+            break
+        if attempt == 1: await asyncio.sleep(3)
+    if not p or not os.path.exists(p) or os.path.getsize(p) == 0:
+        await m.edit("Download failed: 0 bytes (bad/expired file reference). Re-send or re-forward the video, then retry.")
+        return
     s["last"] = p
     if s["auto"]: s["clips"].append(p)
     await m.edit(f"Got {hum(os.path.getsize(p))}, {dur(p)/60:.2f} min. Added to merge list as #{len(s['clips'])}. Use /cut, /merge, /clear.")
