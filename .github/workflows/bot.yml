@@ -25,6 +25,7 @@ jobs:
       - run: |
           pip install telethon cryptg yt-dlp aiohttp google-api-python-client google-auth
           which ffprobe || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
+          which aria2c || (sudo apt-get update -qq && sudo apt-get install -y -qq aria2)
           ffprobe -version | head -1
       - name: run bot
         env:
