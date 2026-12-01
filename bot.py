@@ -237,6 +237,11 @@ async def _ytdbg(e):
     p = f"{WORK}/{e.id}_ytdbg.txt"
     open(p,"w").write("CMD: "+" ".join(cmd)+"\n\nSTDOUT:\n"+r.stdout+"\n\nSTDERR:\n"+r.stderr)
     await client.send_file(e.chat_id, p, caption="ytdbg", force_document=True)
+    txt = (r.stderr + "\n" + r.stdout)
+    import re as _re
+    txt = _re.sub(r"(?i)(cookie|authorization)[^\n]*", r"\1 [redacted]", txt)
+    for i in range(0, min(len(txt), 12000), 3500):
+        await e.respond("```\n" + txt[i:i+3500] + "\n```")
 
 YT_COOKIES = "/tmp/yt_cookies.txt"
 
