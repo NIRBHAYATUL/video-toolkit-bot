@@ -22,8 +22,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
       - run: |
-          pip install telethon cryptg yt-dlp aiohttp google-api-python-client google-auth
+          pip install telethon cryptg "yt-dlp[default]" aiohttp google-api-python-client google-auth
           which ffprobe || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
           which aria2c || (sudo apt-get update -qq && sudo apt-get install -y -qq aria2)
           ffprobe -version | head -1
