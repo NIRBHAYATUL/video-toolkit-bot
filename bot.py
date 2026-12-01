@@ -315,7 +315,7 @@ async def _gd(e):
     link = await asyncio.get_event_loop().run_in_executor(None, lambda: upload(s["last"]))
     await m.edit("Drive link (anyone with link): " + link)
 
-@client.on(events.NewMessage(pattern=r"^/yt"))
+@client.on(events.NewMessage(pattern=r"^/yt(\s|$)"))
 async def _yt(e):
     if not ok(e): return
     s = st(e.chat_id)
