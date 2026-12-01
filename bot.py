@@ -235,7 +235,8 @@ async def _cut(e):
     if not s["last"]: await e.respond("Send a video first."); return
     a, b = ts(e.pattern_match.group(1)), ts(e.pattern_match.group(2))
     out = f"{WORK}/{e.id}_cut.mp4"; m = await e.respond("Cutting (frame-exact) ...")
-    cmd = ["ffmpeg","-y","-i",s["last"],"-ss",str(a),"-to",str(b),"-c:v","libx264","-preset","veryfast","-crf","20","-c:a","aac","-b:a","160k","-movflags","+faststart",out]
+    # -ss before -i: seek by keyframe index instead of decoding from 0 (cuts deep timestamps from ~40min to ~1min; still frame-accurate since we re-encode)
+    cmd = ["ffmpeg","-y","-ss",str(a),"-i",s["last"],"-t",str(b-a),"-c:v","libx264","-preset","veryfast","-crf","20","-c:a","aac","-b:a","160k","-movflags","+faststart",out]
     r = await asyncio.get_event_loop().run_in_executor(None, lambda: sh(cmd))
     if r.returncode: await m.edit("Cut failed: "+r.stderr[-300:]); return
     s["last"] = out; await m.delete(); await send_video(e, out, f"cut {e.pattern_match.group(1)} - {e.pattern_match.group(2)}")
